@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>短信拆段计费与拼接冲突审计报告</title>
+<style>
+  :root {
+    --bg: #0f1420; --panel: #182033; --panel2: #1f2942; --line: #2b3856;
+    --txt: #e6ebf5; --muted: #93a0bb; --accent: #5b8def; --good: #38c172;
+    --warn: #f5a623; --bad: #ef4d4d; --purple: #9b7bff; --cyan: #39c2d7;
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt);
+    font:14px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",monospace,monospace; }
+  header { padding:22px 28px 14px; border-bottom:1px solid var(--line);
+    background:linear-gradient(120deg,#141c30,#101827); }
+  header h1 { margin:0 0 6px; font-size:21px; }
+  header .sub { color:var(--muted); font-size:13px; }
+  .wrap { padding:20px 28px 60px; max-width:1280px; margin:0 auto; }
+  .tabs { display:flex; gap:8px; margin-bottom:18px; flex-wrap:wrap; }
+  .tab { padding:8px 16px; border:1px solid var(--line); border-radius:8px;
+    background:var(--panel); color:var(--muted); cursor:pointer; user-select:none; }
+  .tab.active { color:#fff; border-color:var(--accent); background:#243355; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr));
+    gap:12px; margin-bottom:20px; }
+  .kpi { background:var(--panel); border:1px solid var(--line); border-radius:10px;
+    padding:14px 16px; }
+  .kpi .label { color:var(--muted); font-size:12px; }
+  .kpi .value { font-size:24px; font-weight:700; margin-top:4px; }
+  .kpi .delta { font-size:12px; margin-top:4px; }
+  .up { color:var(--bad); } .ok { color:var(--good); } .mid { color:var(--warn); }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th,td { padding:9px 10px; border-bottom:1px solid var(--line); text-align:left;
+    vertical-align:top; }
+  th { color:var(--muted); font-weight:600; position:sticky; top:0; background:var(--panel); }
+  tr:hover td { background:#1b2540; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px;
+    padding:16px; margin-bottom:16px; }
+  .panel h3 { margin:0 0 12px; font-size:15px; }
+  .grid2 { display:grid; grid-template-columns:330px 1fr; gap:16px; }
+  .msg-list { max-height:760px; overflow:auto; }
+  .msg-item { padding:10px 12px; border:1px solid var(--line); border-radius:8px;
+    margin-bottom:8px; cursor:pointer; background:var(--panel2); }
+  .msg-item.active { border-color:var(--accent); background:#243355; }
+  .msg-item .mid { font-weight:700; }
+  .msg-item .note { color:var(--muted); font-size:12px; margin-top:3px; }
+  .badge { display:inline-block; padding:1px 8px; border-radius:20px; font-size:11px;
+    font-weight:700; }
+  .b-ucs2 { background:#5a2a2a; color:#ffb4b4; }
+  .b-gsm { background:#1f4d33; color:#a9f0c6; }
+  .b-bad { background:#5a2a2a; color:#ffb4b4; }
+  .b-warn { background:#5a4a1f; color:#ffe2a8; }
+  .b-good { background:#1f4d33; color:#a9f0c6; }
+  .carrier-switch { display:flex; gap:6px; margin-bottom:12px; }
+  .cbtn { padding:5px 14px; border-radius:7px; border:1px solid var(--line);
+    background:var(--panel2); color:var(--muted); cursor:pointer; font-size:13px; }
+  .cbtn.active { color:#fff; border-color:var(--accent); background:#243355; }
+  .payload { font-family:ui-monagonal,Menlo,Consolas,monospace; font-size:13px;
+    line-height:2; white-space:pre-wrap; word-break:break-all;
+    background:#10172a; border:1px solid var(--line); border-radius:8px; padding:12px; }
+  .seg-box { border:1px solid var(--line); border-radius:8px; margin-bottom:10px;
+    overflow:hidden; }
+  .seg-head { display:flex; justify-content:space-between; padding:6px 12px;
+    background:var(--panel2); color:var(--muted); font-size:12px; }
+  .seg-body { padding:10px 12px; white-space:pre-wrap; word-break:break-all;
+    font-family:ui-monagonal,Menlo,Consolas,monospace; }
+  .off { border-radius:3px; padding:0 2px; cursor:help; font-weight:700; }
+  .off-downgrade { background:#7a2323; color:#fff; border-bottom:2px solid #ff8f8f; }
+  .off-double { background:#7a5b17; color:#fff; border-bottom:2px solid #ffd27a; }
+  .off-cjk { background:#3a2f66; color:#d9ccff; border-bottom:2px solid var(--purple); }
+  .span-sig { box-shadow: inset 0 -2px 0 var(--cyan); }
+  .span-opt { box-shadow: inset 0 -2px 0 var(--warn); }
+  .legend { display:flex; gap:16px; flex-wrap:wrap; color:var(--muted); font-size:12px;
+    margin:8px 0; }
+  .legend span::before { content:"■ "; }
+  .l-red::before { color:var(--bad); } .l-amber::before { color:var(--warn); }
+  .l-purple::before { color:var(--purple); } .l-cyan::before { color:var(--cyan); }
+  .reasons li { margin-bottom:6px; }
+  .fix-box { border:1px solid #2c5e44; background:#16301f; border-radius:8px;
+    padding:12px; margin-top:12px; }
+  .chip { font-family:ui-monagonal,Menlo,Consolas,monospace; background:#0d1526;
+    border:1px solid var(--line); border-radius:6px; padding:2px 7px; font-size:12px; }
+  .scenario-cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr));
+    gap:12px; margin-bottom:18px; }
+  .scard { background:var(--panel); border:1px solid var(--line); border-radius:10px;
+    padding:14px; cursor:pointer; }
+  .scard.active { border-color:var(--accent); }
+  .scard h4 { margin:0 0 8px; font-size:14px; }
+  .scard .row { display:flex; justify-content:space-between; color:var(--muted);
+    font-size:12px; padding:2px 0; }
+  .timeline { max-height:520px; overflow:auto; font-size:12px;
+    font-family:ui-monagonal,Menlo,Consolas,monospace; }
+  .tl-row { display:grid; grid-template-columns:70px 90px 1fr; gap:8px;
+    padding:4px 8px; border-bottom:1px solid #202b44; }
+  .tl-row.bad { background:#2a1620; } .tl-row.warn { background:#2a2516; }
+  .tl-t { color:var(--muted); }
+  .lane { display:flex; gap:4px; flex-wrap:wrap; margin:4px 0 10px; }
+  .lane-ref { font-size:11px; color:var(--muted); width:48px; }
+  .lane-seg { width:26px; height:22px; border-radius:4px; display:flex;
+    align-items:center; justify-content:center; font-size:11px; border:1px solid var(--line); }
+  .seg-clean { background:#1f4d33; } .seg-mixed { background:#7a2323; }
+  .seg-drop { background:#3a4256; color:#8893ad; }
+  .muted { color:var(--muted); }
+  .mono { font-family:ui-monagonal,Menlo,Consolas,monospace; }
+  .rec li { margin-bottom:7px; }
+  .hidden { display:none; }
+  .num { text-align:right; font-variant-numeric:tabular-nums; }
+  .pillset { display:flex; gap:6px; flex-wrap:wrap; margin-top:6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>短信拆段计费与拼接冲突审计报告</h1>
+  <div class="sub">仿真口径：GSM 03.38 / UCS-2（3GPP TS 23.038）、UDH 长短信（8bit IEI=00 / 16bit IEI=08）、
+    手机重组窗口 30s · 数据为合成测试集 · 运营商规则为行业常见做法的可配置仿真模型</div>
+</header>
+<div class="wrap">
+  <div class="tabs">
+    <div class="tab active" data-tab="audit">① 逐单拆段审计</div>
+    <div class="tab" data-tab="recon">② 运营商账单对账</div>
+    <div class="tab" data-tab="collision">③ 拼接冲突时间线</div>
+    <div class="tab" data-tab="rules">④ 编码与计费规则</div>
+  </div>
+
+  <div id="tab-audit"></div>
+  <div id="tab-recon" class="hidden"></div>
+  <div id="tab-collision" class="hidden"></div>
+  <div id="tab-rules" class="hidden"></div>
+</div>
+
+<script>
+const DATA = __DATA__;
+const state = { msgIdx: 0, carrierIdx: 0, scenarioIdx: 0 };
+
+const fmtMoney = v => "¥" + v.toFixed(4).replace(/0+$/,"").replace(/\.$/,".0");
+const esc = s => s.replace(/[&<>]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+
+/* ---------- 把 UTF-16 偏移映射回 JS 字符串索引（emoji 代理对处理） ---------- */
+function utf16ToJsIndex(str, u16Offset) {
+  let u = 0;
+  for (let i = 0; i < str.length; i++) {
+    if (u === u16Offset) return i;
+    u += 1; // JS 长度本身就是 UTF-16 码元数
+  }
+  return str.length;
+}
+
+/* ---------- 渲染带问题字符标红 + 签名/退订底色的正文 ---------- */
+function renderPayload(audit) {
+  const text = audit.payload;
+  const marks = [];
+  // 签名/退订 span
+  audit.spans.forEach(sp => {
+    if (sp.kind !== "body") {
+      marks.push({ start: sp.utf16Start, end: sp.utf16End,
+        cls: sp.kind === "signature" ? "span-sig" : "span-opt" });
+    }
+  });
+  // 问题字符
+  audit.offenders.forEach(o => {
+    marks.push({ start: o.utf16Offset, end: o.utf16Offset + o.utf16Len,
+      cls: "off off-" + (o.kind === "double_septet" ? "double"
+        : o.kind === "cjk_info" ? "cjk" : "downgrade"),
+      title: `${o.codepoint} ${o.name}｜${o.note}`
+        + (o.replacement ? `｜建议替换为 ${o.replacement}` : "")
+        + (o.spanKind !== "body" ? `｜来自${o.spanKind === "signature" ? "平台签名" : "退订后缀"}` : "") });
+  });
+  marks.sort((x, y) => x.start - y.start || y.end - x.end);
+  let html = "", cursor = 0;
+  for (const m of marks) {
+    if (m.start < cursor) continue;
+    html += esc(text.slice(cursor, m.start));
+    html += `<span class="${m.cls}"${m.title ? ` title="${esc(m.title)}"` : ""}>`
+      + esc(text.slice(m.start, m.end)) + "</span>";
+    cursor = m.end;
+  }
+  html += esc(text.slice(cursor));
+  return html;
+}
+
+/* ---------- Tab 1 逐单审计 ---------- */
+function renderAuditTab() {
+  const m = DATA.messages[state.msgIdx];
+  const a = m.audits[state.carrierIdx];
+  const list = DATA.messages.map((mm, i) => `
+    <div class="msg-item ${i === state.msgIdx ? "active" : ""}" data-i="${i}">
+      <div><span class="mid">${mm.id}</span>
+        <span class="badge ${mm.audits.some(x => x.encoding === "UCS2") ? "b-ucs2" : "b-gsm"}">
+          ${mm.audits.some(x => x.encoding === "UCS2") ? "UCS-2" : "GSM-7bit"}</span>
+        ${mm.isMarketing ? '<span class="badge b-warn">营销</span>' : ""}
+      </div>
+      <div class="note">${esc(mm.note)}</div>
+      <div class="note">${esc(mm.msisdn)}${mm.signature ? " · 签名【" + esc(mm.signature) + "】" : " · 无签名"}</div>
+    </div>`).join("");
+
+  const segBoxes = a.segments.map(s => `
+    <div class="seg-box">
+      <div class="seg-head"><span>第 ${s.index}/${a.segmentCount} 段
+        ${a.isConcatenated ? `· UDH ${a.udhOctets}B · ref ${a.refBits}bit` : "· 单条无 UDH"}</span>
+        <span>${s.unitsUsed}/${s.capacity} ${a.encoding === "UCS2" ? "UCS-2 码元" : "septet"}</span></div>
+      <div class="seg-body">${esc(s.text)}</div>
+    </div>`).join("");
+
+  const offRows = a.offenders.length ? a.offenders.map(o => `
+    <tr><td class="mono"><b style="font-size:16px">${esc(o.char)}</b></td>
+    <td class="mono">${o.codepoint}</td><td>${esc(o.name)}</td>
+    <td>${o.kind === "double_septet" ? '<span class="badge b-warn">双倍 septet</span>'
+      : o.kind === "cjk_info" ? '<span class="badge b-warn">信息项·汉字</span>'
+      : '<span class="badge b-bad">逼整条降级</span>'}</td>
+    <td>${o.count}</td>
+    <td>${o.spanKind === "signature" ? "平台签名" : o.spanKind === "optout" ? "退订后缀" : "正文"}</td>
+    <td>${o.replacement ? `<span class="chip">${esc(o.replacement)}</span>` : '<span class="muted">无安全替代，需改写</span>'}</td>
+    <td class="muted" style="max-width:300px">${esc(o.note)}</td></tr>`).join("")
+    : '<tr><td colspan="8" class="muted">无问题字符</td></tr>';
+
+  const fix = a.fixed ? `
+    <div class="fix-box">
+      <h3 style="margin:0 0 8px">✅ 可执行替换方案（仅替换有 ASCII 安全替代的字符）</h3>
+      <div>${esc(a.fixed.impactText)}，编码回到 <b>${a.fixed.encoding}</b></div>
+      <div class="pillset">
+        <span class="chip">替换后 ${a.fixed.segmentCount} 段</span>
+        <span class="chip">替换后单条 ${fmtMoney(a.fixed.bill)}</span>
+        <span class="chip">每条省 ${fmtMoney(a.fixed.savingsPerSend)}</span>
+        <span class="chip">每万条省 ${fmtMoney(a.fixed.savingsPer10000)}</span>
+      </div>
+      <div class="payload" style="margin-top:10px">${esc(a.fixed.payload)}</div>
+    </div>` : '<div class="panel muted">该文案在本运营商画像下没有可一键替换的问题字符'
+    + '（emoji/生僻字需人工改写，或问题来自平台自动拼接的中文签名）。</div>';
+
+  document.getElementById("tab-audit").innerHTML = `
+    <div class="kpis">
+      <div class="kpi"><div class="label">实际拆段（网关口径）</div>
+        <div class="value">${a.segmentCount} 段</div>
+        <div class="delta ${a.segmentCount > a.naiveSegments ? "up" : "ok"}">
+          客户粗放估算 ${a.naiveSegments} 段，偏差 ${a.segmentCount - a.naiveSegments} 段</div></div>
+      <div class="kpi"><div class="label">实际账单 / 客户自算</div>
+        <div class="value">${fmtMoney(a.bill)}</div>
+        <div class="delta ${a.bill > a.naiveBill ? "up" : "ok"}">自算 ${fmtMoney(a.naiveBill)}
+          ，多 ${(((a.bill-a.naiveBill)/a.naiveBill)*100).toFixed(1)}%</div></div>
+      <div class="kpi"><div class="label">编码</div>
+        <div class="value">${a.encoding === "UCS2" ? "UCS-2" : "GSM-7bit"}</div>
+        <div class="delta muted">正文本身：${a.bodyEncoding === "UCS2" ? "UCS-2" : "GSM-7bit"}
+          ${a.signatureDowngrade ? "（签名拖累降级）" : ""}</div></div>
+      <div class="kpi"><div class="label">问题字符种类</div>
+        <div class="value ${a.offenders.length ? "mid" : "ok"}">${a.offenders.length}</div>
+        <div class="delta muted">红色=逼降级，黄色=双倍 septet，紫色=汉字信息项</div></div>
+    </div>
+    <div class="grid2">
+      <div class="msg-list">${list}</div>
+      <div>
+        <div class="carrier-switch">
+          ${m.audits.map((x, i) => `<button class="cbtn ${i === state.carrierIdx ? "active" : ""}"
+            data-ci="${i}">${x.carrierName} · ref${x.refBits}bit</button>`).join("")}
+        </div>
+        <div class="panel">
+          <h3>最终下发正文（含平台自动拼接部分，红底=问题字符，青下划线=签名，黄下划线=退订）</h3>
+          <div class="legend">
+            <span class="l-red">逼整条降级的非 GSM 字符</span>
+            <span class="l-amber">GSM 扩展表（占 2 septet）</span>
+            <span class="l-purple">汉字信息项</span>
+            <span class="l-cyan">平台签名</span>
+          </div>
+          <div class="payload">${renderPayload(a)}</div>
+        </div>
+        <div class="panel"><h3>逐段拆分（每段带 UDH 拆段头，字符/表情不跨段）</h3>${segBoxes}</div>
+        <div class="panel"><h3>问题字符明细与替换建议</h3>
+          <table><thead><tr><th>字符</th><th>码位</th><th>Unicode 名称</th><th>影响</th>
+            <th>出现</th><th>来源</th><th>替换为</th><th>说明</th></tr></thead>
+          <tbody>${offRows}</tbody></table>${fix}</div>
+        <div class="panel"><h3>账单比客户自算多的原因（逐条）</h3>
+          <ul class="reasons">${a.reasons.map(r => `<li>${esc(r)}</li>`).join("")}</ul></div>
+      </div>
+    </div>`;
+
+  document.querySelectorAll(".msg-item").forEach(el =>
+    el.onclick = () => { state.msgIdx = +el.dataset.i; renderAuditTab(); });
+  document.querySelectorAll(".cbtn").forEach(el =>
+    el.onclick = () => { state.carrierIdx = +el.dataset.ci; renderAuditTab(); });
+}
+
+/* ---------- Tab 2 对账 ---------- */
+function renderReconTab() {
+  const rows = DATA.carrierSummary.map(c => `
+    <tr><td><b>${c.carrierName}</b></td>
+    <td class="num">${c.naiveSegments}</td><td class="num"><b>${c.auditedSegments}</b></td>
+    <td class="num up">+${c.segmentGap}（${c.gapPct}%）</td>
+    <td class="num">${fmtMoney(c.naiveBill)}</td><td class="num"><b>${fmtMoney(c.auditedBill)}</b></td>
+    <td class="num up">${fmtMoney(c.overcharge)}</td></tr>`).join("");
+
+  const perMsg = DATA.messages.map(m => {
+    const tds = m.audits.map(a => `<td class="num">
+        <span class="badge ${a.segmentCount > a.naiveSegments ? "b-bad" : "b-good"}">
+          ${a.naiveSegments}→${a.segmentCount}段</span><br>
+        <span class="muted mono" style="font-size:11px">${fmtMoney(a.naiveBill)} → ${fmtMoney(a.bill)}</span>
+      </td>`).join("");
+    return `<tr><td><b>${m.id}</b><div class="muted" style="font-size:11px">${esc(m.note)}</div></td>${tds}</tr>`;
+  }).join("");
+
+  document.getElementById("tab-recon").innerHTML = `
+    <div class="panel"><h3>三家运营商汇总对账（本批 ${DATA.messages.length} 条文案 × 各 1 次发送）</h3>
+      <table><thead><tr><th>运营商</th><th class="num">客户估段数</th>
+        <th class="num">网关实拆段数</th><th class="num">段差</th>
+        <th class="num">客户自算费用</th><th class="num">网关账单</th><th class="num">多收</th></tr></thead>
+      <tbody>${rows}</tbody></table>
+      <p class="muted" style="margin-top:10px">客户口径：纯 ASCII 按 160 字、其余按 70 字整除向上取整，
+        不含 UDH 头部、不计签名/退订、Python <code>len()</code> 把 emoji 算 1 个字。</p></div>
+    <div class="panel"><h3>逐单对账：每个单元格为「客户估算→实际网关」段数与费用</h3>
+      <table><thead><tr><th>消息</th>
+        ${DATA.carrierSummary.map(c => `<th class="num">${c.carrierName}</th>`).join("")}
+        </tr></thead><tbody>${perMsg}</tbody></table></div>`;
+}
+
+/* ---------- Tab 3 冲突 ---------- */
+function renderCollisionTab() {
+  const sc = DATA.scenarios[state.scenarioIdx];
+  const cards = DATA.scenarios.map((s, i) => `
+    <div class="scard ${i === state.scenarioIdx ? "active" : ""}" data-si="${i}">
+      <h4>${s.key} · ${esc(s.title)}</h4>
+      <div class="row"><span>参考号空间</span><b>${s.bits}bit（${(1<<s.bits)}）</b></div>
+      <div class="row"><span>消息 / 段</span><b>${s.messagesSent} / ${s.segmentsSent}</b></div>
+      <div class="row"><span>丢段</span><b class="mid">${s.segmentsLost}</b></div>
+      <div class="row"><span>正常展示</span><b class="ok">${s.clean}</b></div>
+      <div class="row"><span>错拼展示</span><b class="up">${s.mixed}（${s.misjoinRatePct}%）</b></div>
+      <div class="row"><span>超时丢弃</span><b class="mid">${s.dropped}</b></div>
+      <div class="row"><span>安全间隔 ≥</span><b>${s.safeInterval}s</b></div>
+      <div class="row"><span>临界速率</span><b>${s.safeRate} 条/s</b></div>
+    </div>`).join("");
+
+  // 参考号泳道：取前 12 个发生过事件的 ref，按槽位序列着色
+  const badRefs = [...new Set(sc.timeline.filter(e => e.level === "bad").map(e => e.ref))].slice(0, 8);
+  const lanes = badRefs.map(ref => {
+    const evs = sc.timeline.filter(e => e.ref === ref && (e.kind === "misjoin" || e.kind === "deliver" || e.kind === "drop"));
+    const segs = evs.slice(0, 24).map(e => {
+      const cls = e.kind === "misjoin" ? "seg-mixed" : e.kind === "drop" ? "seg-drop" : "seg-clean";
+      return `<div class="lane-seg ${cls}" title="${e.t}s ${esc(e.detail)}">${e.seq ?? "•"}</div>`;
+    }).join("");
+    return `<div style="display:flex;align-items:flex-start">
+      <div class="lane-ref">ref ${ref}</div><div class="lane">${segs}</div></div>`;
+  }).join("") || '<p class="muted">该场景没有参考号复用冲突。</p>';
+
+  const tl = sc.timeline.slice(0, 400).map(e => `
+    <div class="tl-row ${e.level}">
+      <span class="tl-t">${e.t.toFixed(2)}s</span>
+      <span class="${e.level === "bad" ? "up" : e.level === "warn" ? "mid" : "muted"}">${e.kind}</span>
+      <span>${esc(e.detail)}</span></div>`).join("");
+
+  const badList = sc.statuses.length ? sc.statuses.slice(0, 40).map(s => `
+    <tr><td class="mono">${s.msgId}</td><td>${s.msisdn}</td><td class="num">${s.ref}</td>
+    <td>${s.status === "mixed" ? '<span class="badge b-bad">错拼</span>' : '<span class="badge b-warn">丢弃</span>'}</td>
+    <td>${s.mixedWith.length ? esc(s.mixedWith.join(", ")) : "—"}</td>
+    <td>${s.missingSeqs.length ? s.missingSeqs.join(",") : "—"}</td></tr>`).join("")
+    : '<tr><td colspan="6" class="muted">无异常消息</td></tr>';
+
+  document.getElementById("tab-collision").innerHTML = `
+    <div class="kpis">
+      <div class="kpi"><div class="label">本场景错拼消息</div>
+        <div class="value ${sc.mixed ? "up" : "ok"}">${sc.mixed}</div>
+        <div class="delta muted">占 ${sc.misjoinRatePct}%，错拼事件 ${sc.misjoinEvents} 次</div></div>
+      <div class="kpi"><div class="label">安全发送间隔</div>
+        <div class="value">≥ ${sc.safeInterval}s</div>
+        <div class="delta muted">即同号长短信 ≤ ${sc.safeRate} 条/秒（窗口 ${sc.timeout}s、每条 ${sc.avgSegments} 段）</div></div>
+      <div class="kpi"><div class="label">参考号空间</div>
+        <div class="value">${sc.bits}bit</div>
+        <div class="delta muted">${sc.perPhone ? "按手机号独立计数" : "网关全局计数（危险）"}</div></div>
+    </div>
+    <div class="scenario-cards">${cards}</div>
+    <div class="panel"><h3>下发侧规避策略</h3><ul class="rec">
+      ${sc.recommendations.map(r => `<li>${esc(r)}</li>`).join("")}</ul></div>
+    <div class="panel"><h3>冲突参考号泳道（红=被别的消息占槽，绿=正常，灰=丢失/超时）</h3>${lanes}</div>
+    <div class="panel"><h3>异常消息清单</h3>
+      <table><thead><tr><th>消息</th><th>手机号</th><th class="num">参考号</th>
+        <th>结局</th><th>混入消息</th><th>缺失段号</th></tr></thead><
+      tbody>${badList}</tbody></table></div>
+    <div class="panel"><h3>事件时间线（前 400 条）</h3><div class="timeline">${tl}</div></div>`;
+
+  document.querySelectorAll(".scard").forEach(el =>
+    el.onclick = () => { state.scenarioIdx = +el.dataset.si; renderCollisionTab(); });
+}
+
+/* ---------- Tab 4 规则 ---------- */
+function renderRulesTab() {
+  const r = DATA.rules;
+  document.getElementById("tab-rules").innerHTML = `
+    <div class="panel"><h3>编码判定（GSM 03.38）</h3><ul>
+      <li>全部字符都在 GSM 基本表 → 7bit 编码，单条净荷 160 septet；扩展表字符
+        <span class="chip">{ } [ ] € ~ | ^ \\</span> 需 ESC 转义，每个占 <b>2 septet</b>。</li>
+      <li>出现任意一个表外字符（弯引号、中文、emoji、生僻字…）→ <b>整条</b>降级 UCS-2，
+        单条净荷 70 个 16-bit 码元；星平面字符（emoji 等）代理对占 2 码元。</li>
+      <li>UCS-2 拆段时代理对、ZWJ 连字、国旗区域指示符、肤色修饰、组合记号整体不跨段。</li>
+    </ul></div>
+    <div class="panel"><h3>长短信 UDH 容量（PDU 净荷固定 140 字节）</h3>
+      <table><thead><tr><th>参考号</th><th>UDH</th><th>GSM 每段</th><th>UCS-2 每段</th></tr></thead>
+      <tbody>
+        <tr><td>单条（无 UDH）</td><td>0B</td><td>${r.singleGsmCap} septet</td><td>${r.singleUcs2Cap} 码元</td></tr>
+        <tr><td>8bit（IEI=00）</td><td>6B</td><td>${r.multiGsmCap[8]} septet</td><td>${r.multiUcs2Cap[8]} 码元</td></tr>
+        <tr><td>16bit（IEI=08）</td><td>7B</td><td>${r.multiGsmCap[16]} septet</td><td>${r.multiUcs2Cap[16]} 码元</td></tr>
+      </tbody></table>
+      <p class="muted">一旦超过单条容量，所有段统一按长短信容量装，不存在「160+153」混合段。</p></div>
+    <div class="panel"><h3>运营商仿真画像</h3>
+      <table><thead><tr><th>画像</th><th>签名</th><th>参考号</th><th>营销退订</th><th>单价/段</th></tr></thead>
+      <tbody>
+        <tr><td>中国移动</td><td>强制前置【】</td><td>8bit</td><td>不自动加</td><td class="num">¥0.0450</td></tr>
+        <tr><td>中国联通</td><td>前置/后置可选</td><td>16bit（每段容量少 1）</td><td>不自动加</td><td class="num">¥0.0400</td></tr>
+        <tr><td>中国电信</td><td>强制前置【】</td><td>8bit</td><td>强制拼「回T退订」并计费</td><td class="num">¥0.0420</td></tr>
+      </tbody></table>
+      <p class="muted">以上为行业常见做法的可配置仿真模型，参数集中在 sms_audit/carriers.py，接真实网关时按实测规则替换。</p></div>
+    <div class="panel"><h3>手机重组与参考号回绕</h3><ul>
+      <li>手机按（发送方，参考号）收集段，集齐总段数后展示；重组窗口 ${r.reassemblyTimeoutSec}s，超时回收槽位。</li>
+      <li>8bit 参考号 0..255 循环、16bit 0..65535 循环；窗口内参考号被第二条消息复用且第一条未集齐
+        （丢段/乱序）→ 后一条的段填进前一条槽位，用户看到两条短信内容串拼。</li>
+      <li>安全间隔 Δt ≥ 重组窗口 × 每条段数 / 参考号空间，并建议留 2 倍余量。</li>
+    </ul></div>`;
+}
+
+document.querySelectorAll(".tab").forEach(t => t.onclick = () => {
+  document.querySelectorAll(".tab").forEach(x => x.classList.remove("active"));
+  t.classList.add("active");
+  ["audit", "recon", "collision", "rules"].forEach(name =>
+    document.getElementById("tab-" + name).classList.toggle("hidden", name !== t.dataset.tab));
+});
+renderAuditTab(); renderReconTab(); renderCollisionTab(); renderRulesTab();
+</script>
+</body>
+</html>
